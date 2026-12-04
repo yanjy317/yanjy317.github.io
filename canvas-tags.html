@@ -54,6 +54,15 @@
     z-index: 1;
     background: transparent;
   }
+  #fx {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 26;
+    pointer-events: none;
+    display: block;
+  }
   .fallback-host { position: relative; z-index: 1; }
   .page { position: relative; width: 100%; }
 
@@ -320,7 +329,7 @@
   .glass-tag::after {
     content: ""; position: absolute; inset: 0; border-radius: inherit;
     opacity: 0; transition: opacity 0.3s;
-    background: radial-gradient(80% 120% at 20% 0%, rgba(255,255,255,.6), transparent 60%);
+    background: radial-gradient(65% 105% at var(--mx, 20%) var(--my, 0%), rgba(255,255,255,.68), rgba(255,255,255,.1) 46%, transparent 64%);
     pointer-events: none;
   }
   .glass-tag:hover::after, .glass-tag:focus-visible::after { opacity: 1; }
@@ -520,7 +529,7 @@
           <div>
             <div class="section-label">TAG WALL · 标签墙</div>
             <h2>每一枚标签，<br>都是一块玻璃。</h2>
-            <p class="wall-sub">标签是 canvas 里的真实 DOM。移动鼠标看玻璃透镜，右侧开关可以切换折射。</p>
+            <p class="wall-sub">标签是 canvas 里的真实 DOM。移动鼠标：彗尾、星尘和光环跟着指针走，靠近的玻璃会被点亮、折出彩边；右侧开关可以切换折射。</p>
           </div>
           <div class="wall-tools">
             <span class="support" id="supportBadge">HTML-IN-CANVAS · <b>检测中</b></span>
@@ -561,6 +570,7 @@
         </div>
 
         <div class="wall-foot">
+          <span class="chip"><i></i>POINTER COMET</span>
           <span class="chip"><i></i>DRAW ELEMENT IMAGE</span>
           <span>标签仍是 DOM：可点击、可聚焦；玻璃由 canvas 绘制，指针命中由浏览器同步。</span>
         </div>
@@ -603,6 +613,8 @@
   </div>
 </canvas>
 
+<canvas id="fx" aria-hidden="true"></canvas>
+
 <div id="fallbackHost" class="fallback-host"></div>
 <div class="grain" aria-hidden="true"></div>
 <noscript><div class="noscript">需要启用 JavaScript 才能看到 canvas 渲染的页面。</div></noscript>
@@ -630,7 +642,28 @@
   var ready = false;
   var active = false;
 
-  window.__dsh = { mode: "boot", ready: false, frames: 0, avgDrawMs: 0, pageW: 0, pageH: 0, dpr: 1 };
+  /* 指针光源：跟随鼠标的光斑与光环，画在背景 canvas 上，会被玻璃透镜采样折射 */
+  var pointer = {
+    x: 0, y: 0, tx: 0, ty: 0, vx: 0, vy: 0,
+    speed: 0, strength: 0, targetStrength: 0, seen: false
+  };
+
+  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+
+  /* 指针彗星：画在页面之上的叠加层，包含彗尾、星尘、冲击波和自定义光标环 */
+  var fxCanvas = document.getElementById("fx");
+  var fxCtx = fxCanvas ? fxCanvas.getContext("2d") : null;
+  var fxW = 0, fxH = 0, fxDPR = 1;
+  var TAU = Math.PI * 2;
+  var FX_HUES = [190, 220, 265, 310];
+  var sparkSprites = null;
+  var fx = {
+    x: 0, y: 0, speed: 0, angle: -Math.PI / 2,
+    trail: [], particles: [], waves: [],
+    seen: false, away: false, last: 0
+  };
+
+  window.__dsh = { mode: "boot", ready: false, frames: 0, avgDrawMs: 0, pageW: 0, pageH: 0, dpr: 1, pointer: pointer, fx: fx };
 
   function roundRect(c, x, y, w, h, r) {
     var rr = Math.min(r, w / 2, h / 2);
@@ -663,7 +696,321 @@
     bgCtx.fillRect(x - r, y - r, r * 2, r * 2);
   }
 
+  var pointerAt = 0;
+
+  function updatePointer() {
+    if (!pointer.seen) return;
+    var now = performance.now();
+    var dt = pointerAt ? Math.min(now - pointerAt, 64) : 16.7;
+    pointerAt = now;
+    var k = dt / 16.7;
+    var ease = reduce ? 1 : 1 - Math.pow(0.84, k);
+    var nx = pointer.x + (pointer.tx - pointer.x) * ease;
+    var ny = pointer.y + (pointer.ty - pointer.y) * ease;
+    pointer.vx = nx - pointer.x;
+    pointer.vy = ny - pointer.y;
+    pointer.x = nx;
+    pointer.y = ny;
+    var sp = Math.sqrt(pointer.vx * pointer.vx + pointer.vy * pointer.vy) / k;
+    pointer.speed += (Math.min(1, sp / 20) - pointer.speed) * (reduce ? 1 : 1 - Math.pow(0.8, k));
+    pointer.strength += (pointer.targetStrength - pointer.strength) * (reduce ? 1 : 1 - Math.pow(0.92, k));
+  }
+
+  /* 平滑追随指针，速度越快光斑越大、光环越亮 */
+  function drawPointerLight() {
+    if (!pointer.seen || pointer.strength < 0.02) return;
+    var x = pointer.x, y = pointer.y;
+    var a = pointer.strength;
+    var sp = pointer.speed;
+    var R = Math.min(Math.max(W, H) * 0.18, 230) * (1 + sp * 0.1);
+
+    bgCtx.save();
+
+    var glow = bgCtx.createRadialGradient(x, y, 0, x, y, R);
+    glow.addColorStop(0, "rgba(64, 122, 255," + (0.12 * a) + ")");
+    glow.addColorStop(0.32, "rgba(96, 116, 255," + (0.07 * a) + ")");
+    glow.addColorStop(0.66, "rgba(150, 112, 255," + (0.03 * a) + ")");
+    glow.addColorStop(1, "rgba(150, 130, 255, 0)");
+    bgCtx.fillStyle = glow;
+    bgCtx.fillRect(x - R, y - R, R * 2, R * 2);
+
+    bgCtx.globalCompositeOperation = "lighter";
+    var cr = 34 + sp * 20;
+    var core = bgCtx.createRadialGradient(x, y, 0, x, y, cr);
+    core.addColorStop(0, "rgba(255, 255, 255," + (0.17 * a) + ")");
+    core.addColorStop(0.45, "rgba(255, 246, 224," + (0.07 * a) + ")");
+    core.addColorStop(1, "rgba(255, 246, 224, 0)");
+    bgCtx.fillStyle = core;
+    bgCtx.fillRect(x - cr, y - cr, cr * 2, cr * 2);
+    bgCtx.restore();
+  }
+
+  function resizeFx() {
+    if (!fxCtx) return;
+    fxW = window.innerWidth;
+    fxH = window.innerHeight;
+    fxDPR = Math.min(window.devicePixelRatio || 1, 2);
+    fxCanvas.width = Math.max(1, Math.round(fxW * fxDPR));
+    fxCanvas.height = Math.max(1, Math.round(fxH * fxDPR));
+    fxCanvas.style.width = fxW + "px";
+    fxCanvas.style.height = fxH + "px";
+    fxCtx.setTransform(fxDPR, 0, 0, fxDPR, 0, 0);
+    fx.trail.length = 0;
+    fx.particles.length = 0;
+    fx.waves.length = 0;
+  }
+
+  function glowSprite(hue) {
+    var c = document.createElement("canvas");
+    c.width = c.height = 64;
+    var g = c.getContext("2d");
+    var grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grd.addColorStop(0, "hsla(" + hue + ",95%,66%,0.95)");
+    grd.addColorStop(0.28, "hsla(" + hue + ",95%,56%,0.55)");
+    grd.addColorStop(0.65, "hsla(" + hue + ",95%,50%,0.14)");
+    grd.addColorStop(1, "hsla(" + hue + ",95%,50%,0)");
+    g.fillStyle = grd;
+    g.fillRect(0, 0, 64, 64);
+    return c;
+  }
+
+  var coreSprite = null;
+  function getCore() {
+    if (!coreSprite) {
+      coreSprite = document.createElement("canvas");
+      coreSprite.width = coreSprite.height = 32;
+      var g = coreSprite.getContext("2d");
+      var grd = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+      grd.addColorStop(0, "rgba(255,255,255,1)");
+      grd.addColorStop(0.35, "rgba(255,255,255,0.7)");
+      grd.addColorStop(1, "rgba(255,255,255,0)");
+      g.fillStyle = grd;
+      g.fillRect(0, 0, 32, 32);
+    }
+    return coreSprite;
+  }
+
+  function getSprites() {
+    if (!sparkSprites) {
+      sparkSprites = [];
+      for (var i = 0; i < FX_HUES.length; i++) sparkSprites.push(glowSprite(FX_HUES[i]));
+    }
+    return sparkSprites;
+  }
+
+  function spawnSpark(x, y, dirX, dirY, power) {
+    if (!fxCtx || reduce) return;
+    if (fx.particles.length > 150) fx.particles.shift();
+    var pal = (Math.random() * FX_HUES.length) | 0;
+    var life = 0.4 + Math.random() * 0.55;
+    fx.particles.push({
+      x: x, y: y,
+      vx: -dirX * (26 + Math.random() * 74) * power + (Math.random() - 0.5) * 46,
+      vy: -dirY * (26 + Math.random() * 74) * power + (Math.random() - 0.5) * 46,
+      life: life, max: life,
+      size: 0.7 + Math.random() * 2.1,
+      hue: FX_HUES[pal], pal: pal,
+      star: Math.random() < 0.28
+    });
+  }
+
+  function emitBurst(x, y) {
+    if (!fxCtx || reduce) return;
+    fx.waves.push({ x: x, y: y, r: 4, rv: 300, life: 1, decay: 1.05, hue: 198, wid: 1.6 });
+    fx.waves.push({ x: x, y: y, r: 2, rv: 500, life: 0.72, decay: 1.5, hue: 285, wid: 1.1 });
+    for (var i = 0; i < 16; i++) {
+      var a = Math.random() * TAU;
+      var v = 70 + Math.random() * 210;
+      var pal = i % FX_HUES.length;
+      var life = 0.5 + Math.random() * 0.6;
+      fx.particles.push({
+        x: x, y: y,
+        vx: Math.cos(a) * v, vy: Math.sin(a) * v,
+        life: life, max: life,
+        size: 0.8 + Math.random() * 2.2,
+        hue: FX_HUES[pal], pal: pal,
+        star: Math.random() < 0.5
+      });
+    }
+  }
+
+  function drawFx(now) {
+    if (!fxCtx) return;
+    fxCtx.clearRect(0, 0, fxW, fxH);
+    if (!pointer.seen || reduce) return;
+
+    var dt = fx.last ? Math.min((now - fx.last) / 1000, 0.05) : 0.016;
+    fx.last = now;
+
+    var x = pointer.tx, y = pointer.ty;
+    if (!fx.seen) { fx.seen = true; fx.x = x; fx.y = y; }
+
+    var dx = x - fx.x, dy = y - fx.y;
+    var dist = Math.sqrt(dx * dx + dy * dy);
+    fx.speed += (Math.min(1, dist / 24) - fx.speed) * 0.22;
+    if (dist > 0.5) fx.angle = Math.atan2(dy, dx);
+
+    if (!fx.away && pointer.targetStrength > 0.02 && dist > 1.2) {
+      fx.trail.push({ x: x, y: y, t: now });
+      var ux = dx / dist, uy = dy / dist;
+      var n = Math.min(3, 1 + (dist / 24) | 0);
+      for (var s = 0; s < n; s++) {
+        var f = Math.random();
+        spawnSpark(fx.x + dx * f, fx.y + dy * f, ux, uy, Math.min(1.6, 0.35 + fx.speed * 1.2));
+      }
+    }
+    while (fx.trail.length && now - fx.trail[0].t > 560) fx.trail.shift();
+    if (fx.trail.length > 90) fx.trail.splice(0, fx.trail.length - 90);
+
+    fx.x = x; fx.y = y;
+
+    var i, p;
+    for (i = fx.particles.length - 1; i >= 0; i--) {
+      p = fx.particles[i];
+      p.life -= dt;
+      if (p.life <= 0) { fx.particles.splice(i, 1); continue; }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      var damp = Math.pow(0.88, dt * 60);
+      p.vx *= damp;
+      p.vy = p.vy * damp - 30 * dt;
+    }
+
+    for (i = fx.waves.length - 1; i >= 0; i--) {
+      var w = fx.waves[i];
+      w.life -= dt * w.decay;
+      w.r += w.rv * dt;
+      if (w.life <= 0) fx.waves.splice(i, 1);
+    }
+
+    var pts = fx.trail;
+    if (pts.length > 1) {
+      var NB = 7;
+      var lfs = [];
+      for (i = 0; i < pts.length; i++) lfs.push(1 - (now - pts[i].t) / 560);
+      fxCtx.save();
+      fxCtx.lineCap = "round";
+      fxCtx.lineJoin = "round";
+      for (var b = 0; b < NB; b++) {
+        var lo = 1 - (b + 1) / NB, hi = 1 - b / NB;
+        var start = -1, end = -1;
+        for (i = 0; i < pts.length; i++) {
+          if (lfs[i] >= lo && lfs[i] <= hi) { if (start < 0) start = i; end = i; }
+        }
+        if (start < 0) continue;
+        if (start > 0) start--;
+        var q = b / (NB - 1);
+        var bw = 5.6 - 4.6 * q;
+        var ba = 0.5 * Math.pow(1 - q, 1.55) + 0.02;
+        var bh = 198 + 88 * q;
+        fxCtx.beginPath();
+        fxCtx.moveTo(pts[start].x, pts[start].y);
+        for (i = start + 1; i < end; i++) {
+          var mx = (pts[i].x + pts[i + 1].x) / 2;
+          var my = (pts[i].y + pts[i + 1].y) / 2;
+          fxCtx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+        }
+        fxCtx.lineTo(pts[end].x, pts[end].y);
+        fxCtx.strokeStyle = "hsla(" + bh + ",95%,64%," + (ba * 0.12) + ")";
+        fxCtx.lineWidth = bw * 1.7;
+        fxCtx.stroke();
+        fxCtx.strokeStyle = "hsla(" + bh + ",95%,50%," + ba + ")";
+        fxCtx.lineWidth = bw;
+        fxCtx.stroke();
+      }
+      fxCtx.restore();
+    }
+
+    if (fx.particles.length) {
+      var sprites = getSprites();
+      fxCtx.save();
+      for (i = 0; i < fx.particles.length; i++) {
+        p = fx.particles[i];
+        var k = p.life / p.max;
+        var sz = p.size * (6 + 7 * k);
+        fxCtx.globalAlpha = Math.min(1, k * 0.9);
+        fxCtx.drawImage(sprites[p.pal], p.x - sz / 2, p.y - sz / 2, sz, sz);
+        if (p.star) {
+          fxCtx.globalAlpha = k * 0.75;
+          fxCtx.strokeStyle = "hsla(" + p.hue + ",95%,45%,1)";
+          fxCtx.lineWidth = 0.9;
+          var L = sz * 0.42;
+          fxCtx.beginPath();
+          fxCtx.moveTo(p.x - L, p.y); fxCtx.lineTo(p.x + L, p.y);
+          fxCtx.moveTo(p.x, p.y - L); fxCtx.lineTo(p.x, p.y + L);
+          fxCtx.stroke();
+        }
+      }
+      fxCtx.restore();
+
+      var coreSpr = getCore();
+      fxCtx.save();
+      fxCtx.globalCompositeOperation = "lighter";
+      for (i = 0; i < fx.particles.length; i++) {
+        p = fx.particles[i];
+        var kc = p.life / p.max;
+        var cs = p.size * (3 + 4 * kc);
+        fxCtx.globalAlpha = kc * 0.85;
+        fxCtx.drawImage(coreSpr, p.x - cs / 2, p.y - cs / 2, cs, cs);
+      }
+      fxCtx.restore();
+    }
+
+    if (fx.waves.length) {
+      fxCtx.save();
+      for (i = 0; i < fx.waves.length; i++) {
+        var wv = fx.waves[i];
+        fxCtx.strokeStyle = "hsla(" + wv.hue + ",95%,48%," + (0.34 * wv.life) + ")";
+        fxCtx.lineWidth = Math.max(0.4, wv.wid * wv.life);
+        fxCtx.beginPath(); fxCtx.arc(wv.x, wv.y, wv.r, 0, TAU); fxCtx.stroke();
+      }
+      fxCtx.restore();
+    }
+
+    if (!fx.away) {
+      var aura = getSprites()[1];
+      fxCtx.save();
+      fxCtx.globalAlpha = 0.11;
+      fxCtx.drawImage(aura, x - 22, y - 22, 44, 44);
+      fxCtx.restore();
+
+      fxCtx.save();
+      fxCtx.translate(x, y);
+      fxCtx.rotate(fx.angle);
+      fxCtx.scale(1 + fx.speed * 0.5, 1 - fx.speed * 0.22);
+      fxCtx.strokeStyle = "rgba(32,66,170," + (0.3 + fx.speed * 0.26) + ")";
+      fxCtx.lineWidth = 1.1;
+      fxCtx.beginPath();
+      fxCtx.arc(0, 0, 7 + fx.speed * 4, 0, TAU);
+      fxCtx.stroke();
+      fxCtx.restore();
+
+      fxCtx.save();
+      fxCtx.translate(x, y);
+      fxCtx.rotate(now * 0.0017);
+      fxCtx.strokeStyle = "hsla(210,95%,50%,0.58)";
+      fxCtx.lineWidth = 1.2;
+      fxCtx.beginPath(); fxCtx.arc(0, 0, 12, -0.65, 0.45); fxCtx.stroke();
+      fxCtx.strokeStyle = "hsla(272,90%,52%,0.5)";
+      fxCtx.beginPath(); fxCtx.arc(0, 0, 12, Math.PI - 0.65, Math.PI + 0.45); fxCtx.stroke();
+      fxCtx.restore();
+
+      fxCtx.save();
+      fxCtx.fillStyle = "rgba(255,255,255,0.96)";
+      fxCtx.beginPath();
+      fxCtx.arc(x, y, 1.8 + fx.speed * 1.1, 0, TAU);
+      fxCtx.fill();
+      fxCtx.strokeStyle = "rgba(30,60,160,0.36)";
+      fxCtx.lineWidth = 1;
+      fxCtx.beginPath();
+      fxCtx.arc(x, y, 3.4 + fx.speed * 1.4, 0, TAU);
+      fxCtx.stroke();
+      fxCtx.restore();
+    }
+  }
+
   function paintBg(t) {
+    updatePointer();
     var g = bgCtx.createLinearGradient(0, 0, W, H);
     g.addColorStop(0, "#f4f9ff");
     g.addColorStop(0.46, "#e9f2fc");
@@ -693,6 +1040,8 @@
     bgCtx.arc(W * 0.2, H * 0.72, Math.min(W, H) * 0.3, 0, Math.PI * 2);
     bgCtx.stroke();
     bgCtx.restore();
+
+    drawPointerLight();
   }
 
   function resizeBg() {
@@ -706,6 +1055,11 @@
     bgCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
     bgRatio = bgCanvas.width / W;
     makeDots();
+    resizeFx();
+    if (!pointer.seen) {
+      pointer.x = pointer.tx = W * 0.5;
+      pointer.y = pointer.ty = H * 0.42;
+    }
   }
 
   function tagState(el) {
@@ -715,6 +1069,15 @@
     states.set(el, s);
     el.addEventListener("pointerenter", function () { s.hover = true; });
     el.addEventListener("pointerleave", function () { s.hover = false; });
+    el.addEventListener("pointermove", function (e) {
+      if (e.pointerType === "touch") return;
+      var r = el.getBoundingClientRect();
+      if (!r.width || !r.height) return;
+      var mx = clamp01((e.clientX - r.left) / r.width);
+      var my = clamp01((e.clientY - r.top) / r.height);
+      el.style.setProperty("--mx", (mx * 100).toFixed(1) + "%");
+      el.style.setProperty("--my", (my * 100).toFixed(1) + "%");
+    });
     el.addEventListener("focus", function () { s.focus = true; s.hover = true; });
     el.addEventListener("blur", function () { s.focus = false; s.hover = false; });
     el.addEventListener("click", function () {
@@ -732,10 +1095,18 @@
     if (w <= 0 || h <= 0) return;
     var rad = h / 2;
     var hover = o.hover ? 1 : 0, active = o.active ? 1 : 0, focus = o.focus ? 1 : 0;
+    var gp = o.gp || 0;
+    var gx = o.gx == null ? 0.24 : o.gx;
+    var gy = o.gy == null ? 0.2 : o.gy;
 
     ctx.save();
-    ctx.shadowColor = "rgba(48,88,138," + (0.16 + hover * 0.1) + ")";
-    ctx.shadowBlur = 18 + hover * 12;
+    if (gp > 0.02) {
+      ctx.shadowColor = "hsla(" + (198 + 82 * (1 - gp)) + ",95%,62%," + (0.18 + hover * 0.1 + gp * 0.55) + ")";
+      ctx.shadowBlur = 18 + hover * 12 + gp * 32;
+    } else {
+      ctx.shadowColor = "rgba(48,88,138," + (0.16 + hover * 0.1) + ")";
+      ctx.shadowBlur = 18 + hover * 12;
+    }
     ctx.shadowOffsetY = 9 + hover * 4;
     ctx.fillStyle = "rgba(255,255,255,0.24)";
     roundRect(ctx, x, y, w, h, rad);
@@ -751,13 +1122,13 @@
       for (var ox = 0; ox < w; ox += slice) {
         var ow = Math.min(slice, w - ox);
         var u = (ox + ow / 2) / w;
-        var local = 1 + (0.55 + hover * 0.22 + active * 0.04) * Math.sin(Math.PI * u);
+        var local = 1 + (0.55 + hover * 0.22 + active * 0.04 + gp * 0.18) * Math.sin(Math.PI * u);
         var srcU = 0.5 + (u - 0.5) / local;
         var sw = ow / local;
         var sh = h / local;
         var sx = o.sx + srcU * o.sw - sw / 2;
-        var wave = Math.sin(u * Math.PI * 2 + t * 1.25 + o.phase) * (0.9 + hover * 1.2);
-        wave += Math.sin(u * Math.PI * 4.2 - t * 0.7 + o.phase) * 0.55;
+        var wave = Math.sin(u * Math.PI * 2 + t * 1.25 + o.phase) * (0.9 + hover * 1.2 + gp * 1.8);
+        wave += Math.sin(u * Math.PI * 4.2 - t * 0.7 + o.phase) * (0.55 + gp * 0.7);
         var sy = o.sy + o.sh / 2 - sh / 2 + wave * 2.0;
         sx = Math.max(0, Math.min(W - sw, sx));
         sy = Math.max(0, Math.min(H - sh, sy));
@@ -778,11 +1149,26 @@
     ctx.fillStyle = gloss;
     ctx.fillRect(x, y, w, h);
 
-    var spec = ctx.createRadialGradient(x + w * 0.24, y + h * 0.2, 1, x + w * 0.24, y + h * 0.2, h * 1.2);
-    spec.addColorStop(0, "rgba(255,255,255," + (0.32 + hover * 0.12) + ")");
+    var sgx = 0.24 + (gx - 0.24) * 0.85 * gp;
+    var sgy = 0.2 + (gy - 0.2) * 0.85 * gp;
+    var srx = x + w * sgx, sry = y + h * sgy;
+    var spec = ctx.createRadialGradient(srx, sry, 1, srx, sry, h * (1.1 + gp * 0.6));
+    spec.addColorStop(0, "rgba(255,255,255," + (0.32 + hover * 0.12 + gp * 0.24) + ")");
+    spec.addColorStop(0.5, "rgba(255,255,255," + (0.02 + gp * 0.1) + ")");
     spec.addColorStop(1, "rgba(255,255,255,0)");
     ctx.fillStyle = spec;
     ctx.fillRect(x, y, w, h);
+
+    if (gp > 0.01) {
+      var hx = x + w * gx, hy = y + h * gy;
+      var hr = Math.max(18, h * 0.55);
+      var hot = ctx.createRadialGradient(hx, hy, 0, hx, hy, hr);
+      hot.addColorStop(0, "rgba(255,255,255," + (0.3 * gp) + ")");
+      hot.addColorStop(0.45, "rgba(226,242,255," + (0.09 * gp) + ")");
+      hot.addColorStop(1, "rgba(226,242,255,0)");
+      ctx.fillStyle = hot;
+      ctx.fillRect(x, y, w, h);
+    }
 
     var edge = ctx.createLinearGradient(x, y, x + w, y);
     edge.addColorStop(0, "rgba(120,180,255,0.12)");
@@ -814,6 +1200,18 @@
       ctx.lineWidth = 1.6;
       roundRect(ctx, x + 1.1, y + 1.1, w - 2.2, h - 2.2, rad);
       ctx.stroke();
+    }
+
+    if (gp > 0.02) {
+      ctx.save();
+      ctx.lineWidth = 1.1;
+      ctx.strokeStyle = "rgba(0,132,255," + (0.55 * gp) + ")";
+      roundRect(ctx, x - 0.4, y + 0.6, w - 1.2, h - 1.2, rad);
+      ctx.stroke();
+      ctx.strokeStyle = "rgba(255,0,168," + (0.42 * gp) + ")";
+      roundRect(ctx, x + 1.6, y + 0.6, w - 1.2, h - 1.2, rad);
+      ctx.stroke();
+      ctx.restore();
     }
     ctx.restore();
   }
@@ -867,10 +1265,21 @@
       if (r.width <= 0 || r.height <= 0) continue;
       if (r.bottom < -pad || r.top > vh + pad) continue;
       var s = tagState(el);
+      var gp = 0, gx = 0.5, gy = 0.5;
+      if (pointer.seen && pointer.strength > 0.01) {
+        var nx = (pointer.x - r.left) / r.width;
+        var ny = (pointer.y - r.top) / r.height;
+        var ox = nx < 0 ? -nx : nx > 1 ? nx - 1 : 0;
+        var oy = ny < 0 ? -ny : ny > 1 ? ny - 1 : 0;
+        gp = Math.max(0, 1 - Math.sqrt(ox * ox + oy * oy) * 2.4) * pointer.strength;
+        gx = clamp01(nx);
+        gy = clamp01(ny);
+      }
       drawLens(stageCtx, {
         dx: r.left, dy: r.top + scrollY, dw: r.width, dh: r.height,
         sx: r.left, sy: r.top, sw: r.width, sh: r.height,
-        hover: s.hover, active: s.active, focus: s.focus, phase: s.phase
+        hover: s.hover, active: s.active, focus: s.focus, phase: s.phase,
+        gx: gx, gy: gy, gp: gp
       }, t);
     }
 
@@ -894,6 +1303,7 @@
     document.body.classList.add("no-hinc");
     document.body.classList.remove("hinc");
     if (fallbackHost && pageRoot) fallbackHost.appendChild(pageRoot);
+    collectTags();
     stage.style.display = "none";
     if (badge) {
       badge.innerHTML = "FALLBACK · <b>CSS GLASS</b>";
@@ -917,6 +1327,7 @@
       var dt = performance.now() - t0;
       window.__dsh.avgDrawMs = window.__dsh.avgDrawMs ? window.__dsh.avgDrawMs * 0.92 + dt * 0.08 : dt;
     }
+    drawFx(now);
     requestAnimationFrame(frame);
   }
 
@@ -961,6 +1372,42 @@
 
     requestAnimationFrame(frame);
   }
+
+  window.addEventListener("pointermove", function (e) {
+    if (e.pointerType === "touch") return;
+    if (!pointer.seen) {
+      pointer.seen = true;
+      pointer.x = pointer.tx = e.clientX;
+      pointer.y = pointer.ty = e.clientY;
+    }
+    pointer.tx = e.clientX;
+    pointer.ty = e.clientY;
+    pointer.targetStrength = 1;
+    fx.away = false;
+  }, { passive: true });
+
+  window.addEventListener("pointerdown", function (e) {
+    if (e.pointerType === "touch") return;
+    if (!pointer.seen) {
+      pointer.seen = true;
+      pointer.targetStrength = 0.35;
+      pointer.x = pointer.tx = e.clientX;
+      pointer.y = pointer.ty = e.clientY;
+    }
+    fx.away = false;
+    emitBurst(e.clientX, e.clientY);
+  }, { passive: true });
+
+  document.documentElement.addEventListener("mouseleave", function (e) {
+    if (!e.relatedTarget) {
+      pointer.targetStrength = 0;
+      fx.away = true;
+    }
+  });
+  window.addEventListener("blur", function () {
+    pointer.targetStrength = 0;
+    fx.away = true;
+  });
 
   var rz = 0;
   window.addEventListener("resize", function () {
