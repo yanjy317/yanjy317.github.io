@@ -1,0 +1,987 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GLASS TAGS · HTML-in-Canvas 整页实验 — YanJY</title>
+<meta name="description" content="HTML-in-Canvas 整页实验：导航、标题、正文、标签、页脚全部是 canvas 里的真实 DOM，由 ctx.drawElementImage 绘制。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+  :root {
+    --ink: #14263b;
+    --ink-2: #2c4257;
+    --muted: #5d7489;
+    --accent: #5b8dff;
+    --glass-bg:
+      linear-gradient(150deg, rgba(255,255,255,0.62) 0%, rgba(255,255,255,0.28) 44%, rgba(232,245,255,0.44) 100%),
+      radial-gradient(120% 90% at 6% 0%, rgba(255,255,255,0.55), transparent 58%);
+    --glass-border: rgba(255, 255, 255, 0.9);
+    --shadow: 0 32px 74px -30px rgba(64, 104, 154, 0.4);
+  }
+
+  html { scroll-behavior: smooth; }
+  body {
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+    color: var(--ink);
+    background: #eef5fc;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+  a { color: inherit; text-decoration: none; }
+  ::selection { background: rgba(91, 141, 255, 0.22); }
+  :focus-visible { outline: 2px solid #4f7cff; outline-offset: 4px; border-radius: 12px; }
+
+  /* ---------- canvases ---------- */
+  #bg {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 0;
+    pointer-events: none;
+    display: block;
+  }
+  #stage {
+    display: block;
+    width: 100%;
+    height: 1px;
+    position: relative;
+    z-index: 1;
+    background: transparent;
+  }
+  .fallback-host { position: relative; z-index: 1; }
+  .page { position: relative; width: 100%; }
+
+  .grain {
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    pointer-events: none;
+    opacity: 0.035;
+    mix-blend-mode: multiply;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+    background-size: 180px 180px;
+  }
+
+  .glass {
+    position: relative;
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    border-radius: 24px;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.98),
+      inset 1px 0 0 rgba(255, 255, 255, 0.55),
+      inset -1px 0 0 rgba(255, 255, 255, 0.4),
+      inset 0 -1px 0 rgba(150, 184, 218, 0.22),
+      var(--shadow);
+    backdrop-filter: blur(26px) saturate(180%);
+    -webkit-backdrop-filter: blur(26px) saturate(180%);
+  }
+
+  /* ---------- nav ---------- */
+  .nav {
+    position: relative;
+    margin: 18px auto 0;
+    width: min(1240px, calc(100% - 40px));
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 10px 12px 10px 14px;
+    border-radius: 18px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .brand-mark {
+    width: 38px; height: 38px; border-radius: 12px; flex: none;
+    display: grid; place-items: center;
+    color: #fff; font-family: "Space Grotesk", sans-serif; font-weight: 700; font-size: 1.05rem;
+    background: linear-gradient(145deg, #7c9dff, #4f7cff 55%, #3a63e8);
+    box-shadow: 0 10px 20px -10px rgba(64, 112, 240, 0.85), inset 0 1px 0 rgba(255,255,255,.65);
+  }
+  .brand-text { line-height: 1.1; min-width: 0; }
+  .brand-name { font-family: "Space Grotesk", sans-serif; font-weight: 700; font-size: 0.95rem; letter-spacing: 0.04em; }
+  .brand-sub { font-size: 0.62rem; font-weight: 600; letter-spacing: 0.22em; color: var(--muted); margin-top: 3px; }
+  .nav-right { display: flex; align-items: center; gap: 8px; }
+  .nav-link {
+    font-size: 0.82rem; font-weight: 600; color: #33506b;
+    padding: 9px 14px; border-radius: 10px; transition: background 0.2s, color 0.2s;
+  }
+  .nav-link:hover { background: rgba(255,255,255,0.55); color: #14263b; }
+  .nav-pill {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 9px 15px; border-radius: 999px;
+    font-size: 0.7rem; font-weight: 700; letter-spacing: 0.14em; color: #1f5a44;
+    background: rgba(255,255,255,0.55);
+    border: 1px solid rgba(255,255,255,0.85);
+    box-shadow: inset 0 1px 0 #fff;
+  }
+  .nav-dot { width: 7px; height: 7px; border-radius: 50%; background: #2fbf8f; box-shadow: 0 0 0 3px rgba(47,191,143,.18); }
+
+  /* ---------- hero ---------- */
+  .hero {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 96px 24px 26px;
+    position: relative;
+  }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 9px;
+    padding: 8px 14px; border-radius: 999px;
+    background: rgba(255,255,255,0.5);
+    border: 1px solid rgba(255,255,255,0.9);
+    box-shadow: inset 0 1px 0 #fff, 0 10px 24px -18px rgba(60,100,150,.5);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    font-size: 0.62rem; font-weight: 700; letter-spacing: 0.18em; color: #47637f;
+  }
+  .eyebrow .spark { width: 7px; height: 7px; border-radius: 50%; background: linear-gradient(135deg,#7c9dff,#5bd6f5); box-shadow: 0 0 8px rgba(91,141,255,.7); }
+
+  .chrome-title {
+    display: flex; flex-direction: column;
+    margin: 24px 0 0;
+    font-family: "Space Grotesk", Inter, sans-serif;
+    font-weight: 500;
+    font-size: clamp(3.4rem, 8.6vw, 7.4rem);
+    line-height: 0.86;
+    letter-spacing: -0.06em;
+    text-transform: uppercase;
+    width: max-content;
+    max-width: 100%;
+  }
+  .chrome-line {
+    color: transparent;
+    background-image: linear-gradient(180deg,
+      #ffffff 0%, #fbfdff 8%, #eaf3fa 18%, #cfe0ec 28%, #b0c5d5 37%,
+      #93a9bc 44%, #8299ae 49%, #b3c7d8 54%, #eef7fd 60%, #ffffff 66%,
+      #e6f0f8 72%, #c2d4e2 80%, #a4b9cb 87%, #d9e7f2 93%, #ffffff 100%);
+    -webkit-text-stroke: 1px rgba(78, 106, 134, 0.5);
+    -webkit-background-clip: text;
+    background-clip: text;
+    filter:
+      drop-shadow(0 2px 2px rgba(70, 102, 134, 0.18))
+      drop-shadow(0 16px 26px rgba(55, 85, 115, 0.12));
+  }
+  .chrome-line:last-child { margin-left: 0.08em; }
+
+  .lede {
+    max-width: 560px;
+    margin-top: 24px;
+    font-size: 1rem;
+    color: #40586e;
+    line-height: 1.8;
+  }
+  .lede strong { color: #1b3550; font-weight: 600; }
+
+  .hero-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 9px;
+    padding: 13px 24px; border-radius: 14px;
+    font-size: 0.88rem; font-weight: 600; letter-spacing: 0.01em;
+    border: 1px solid transparent; cursor: pointer;
+    transition: transform 0.25s cubic-bezier(.22,1,.36,1), box-shadow 0.25s, background 0.25s;
+    backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+    overflow: hidden;
+  }
+  .btn-primary {
+    color: #fff;
+    border-color: rgba(255,255,255,0.45);
+    background:
+      linear-gradient(180deg, rgba(255,255,255,0.34), rgba(255,255,255,0.06) 46%, rgba(255,255,255,0) 60%),
+      linear-gradient(102deg, rgba(122,120,242,0.94), rgba(88,160,244,0.88) 52%, rgba(89,213,246,0.9));
+    box-shadow:
+      0 18px 36px -14px rgba(84,156,246,0.55),
+      inset 0 1px 0 rgba(255,255,255,0.5);
+    text-shadow: 0 1px 2px rgba(38,84,150,0.35);
+  }
+  .btn-primary:hover { transform: translateY(-2px); box-shadow: 0 24px 44px -16px rgba(84,156,246,0.65), inset 0 1px 0 rgba(255,255,255,.6); }
+  .btn-ghost {
+    color: #2a4660;
+    background: linear-gradient(150deg, rgba(255,255,255,0.78), rgba(255,255,255,0.4));
+    border-color: rgba(255,255,255,0.92);
+    box-shadow: inset 0 1px 0 #fff, 0 12px 26px -18px rgba(60,100,150,.55);
+  }
+  .btn-ghost:hover { transform: translateY(-2px); background: rgba(255,255,255,0.78); }
+  .btn svg { width: 15px; height: 15px; }
+
+  .hero-note {
+    display: flex; align-items: center; gap: 10px;
+    margin-top: 26px;
+    font-size: 0.7rem; font-weight: 600; letter-spacing: 0.12em; color: #6a8299;
+  }
+  .hero-note::before { content: ""; width: 26px; height: 1px; background: rgba(90,120,150,.4); }
+
+  .hero-demo {
+    position: absolute; right: 28px; top: 210px;
+    display: flex; flex-direction: column; align-items: center; gap: 16px;
+    animation: demoFloat 7s ease-in-out infinite;
+  }
+  .hero-demo-label { font-size: 0.6rem; font-weight: 700; letter-spacing: 0.2em; color: #6b8399; }
+  .hero-demo-note { font-size: 0.66rem; letter-spacing: 0.1em; color: #6b8399; }
+  .hero-demo .glass-tag { cursor: default; }
+  .glass-tag[data-size="xl"] { height: 96px; padding: 0 46px; font-size: 1.5rem; }
+  @keyframes demoFloat { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-12px); } }
+  @media (max-width: 980px) { .hero-demo { display: none; } }
+  .kbd {
+    display: inline-block; padding: 2px 6px; border-radius: 5px;
+    border: 1px solid rgba(120,150,180,.35); background: rgba(255,255,255,.5);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.66rem; letter-spacing: 0;
+  }
+
+  /* ---------- tag wall ---------- */
+  .wall {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 70px 24px 20px;
+  }
+  .wall-head {
+    display: flex; align-items: flex-end; justify-content: space-between;
+    gap: 24px; flex-wrap: wrap;
+  }
+  .section-label {
+    font-size: 0.62rem; font-weight: 700; letter-spacing: 0.2em; color: #5a748d;
+  }
+  .wall h2 {
+    margin-top: 10px;
+    font-family: "Space Grotesk", Inter, sans-serif;
+    font-weight: 600;
+    font-size: clamp(1.9rem, 4.2vw, 3.4rem);
+    line-height: 1.04;
+    letter-spacing: -0.045em;
+    color: #162b41;
+  }
+  .wall-sub { margin-top: 12px; max-width: 480px; color: #597089; font-size: 0.9rem; }
+
+  .toggle {
+    display: inline-flex; align-items: center; gap: 10px;
+    padding: 9px 12px 9px 9px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.5);
+    border: 1px solid rgba(255,255,255,0.9);
+    box-shadow: inset 0 1px 0 #fff, 0 12px 28px -20px rgba(60,100,150,.5);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    cursor: pointer; user-select: none;
+    font-size: 0.66rem; font-weight: 700; letter-spacing: 0.14em; color: #39566f;
+  }
+  .toggle input { position: absolute; opacity: 0; pointer-events: none; }
+  .toggle .track {
+    width: 34px; height: 20px; border-radius: 999px; position: relative;
+    background: rgba(150,175,200,0.35);
+    box-shadow: inset 0 1px 2px rgba(60,90,120,.2);
+    transition: background 0.25s;
+  }
+  .toggle .track::after {
+    content: ""; position: absolute; top: 3px; left: 3px;
+    width: 14px; height: 14px; border-radius: 50%;
+    background: #fff; box-shadow: 0 1px 3px rgba(40,70,100,.3);
+    transition: transform 0.25s cubic-bezier(.22,1,.36,1);
+  }
+  .toggle input:checked + .track { background: linear-gradient(90deg, #7c9dff, #4fcdf5); }
+  .toggle input:checked + .track::after { transform: translateX(14px); }
+  .toggle input:focus-visible + .track { outline: 2px solid #4f7cff; outline-offset: 3px; }
+
+  .tag-group { margin-top: 44px; }
+  .group-label {
+    display: flex; align-items: center; gap: 10px;
+    font-size: 0.62rem; font-weight: 700; letter-spacing: 0.2em; color: #67809a;
+  }
+  .group-label::after { content: ""; flex: 1; height: 1px; background: linear-gradient(90deg, rgba(120,150,180,.28), transparent); }
+
+  .tags {
+    display: flex; flex-wrap: wrap; align-items: center;
+    gap: 12px 14px;
+    margin-top: 18px;
+  }
+  .glass-tag {
+    position: relative;
+    display: inline-flex; align-items: center; justify-content: center;
+    height: 44px; padding: 0 20px;
+    border: 0; border-radius: 999px;
+    background: transparent;
+    font-family: inherit;
+    font-size: 0.88rem; font-weight: 600; letter-spacing: 0.01em;
+    color: #17324d;
+    cursor: pointer;
+    text-shadow: 0 1px 0 rgba(255,255,255,0.55);
+    transition: transform 0.3s cubic-bezier(.22,1,.36,1), color 0.3s;
+    will-change: transform;
+  }
+  .glass-tag[data-size="lg"] { height: 54px; padding: 0 27px; font-size: 1.05rem; }
+  .glass-tag[data-size="sm"] { height: 37px; padding: 0 15px; font-size: 0.76rem; }
+  .glass-tag:hover { transform: translateY(-3px) scale(1.045); color: #0b2742; }
+  .glass-tag.active { color: #2f5bd0; }
+  .glass-tag:focus-visible { outline: 2px solid #4f7cff; outline-offset: 5px; }
+  .glass-tag::after {
+    content: ""; position: absolute; inset: 0; border-radius: inherit;
+    opacity: 0; transition: opacity 0.3s;
+    background: radial-gradient(80% 120% at 20% 0%, rgba(255,255,255,.6), transparent 60%);
+    pointer-events: none;
+  }
+  .glass-tag:hover::after, .glass-tag:focus-visible::after { opacity: 1; }
+
+  .wall-foot {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    margin-top: 34px;
+    font-size: 0.72rem; color: #6b8399;
+  }
+  .chip {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 6px 11px; border-radius: 999px;
+    border: 1px solid rgba(255,255,255,.9);
+    background: rgba(255,255,255,.42);
+    font-size: 0.66rem; font-weight: 700; letter-spacing: .1em; color: #47637f;
+  }
+  .chip i { width: 6px; height: 6px; border-radius: 50%; background: #6f9fff; display: inline-block; }
+
+  .wall { scroll-margin-top: 100px; }
+  .support { display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px; border-radius: 999px; border: 1px solid rgba(255,255,255,.9); background: rgba(255,255,255,.5); font-size: .58rem; font-weight: 700; letter-spacing: .14em; color: #47637f; box-shadow: inset 0 1px 0 #fff; }
+  .support b { color: #1f9d76; }
+  .support.fallback b { color: #c47a1a; }
+  .wall-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+  /* ---------- how it works ---------- */
+  .how {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 70px 24px 30px;
+  }
+  .how-grid {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px;
+    margin-top: 24px;
+  }
+  .how-card {
+    border-radius: 22px;
+    padding: 24px 22px 26px;
+  }
+  .how-num {
+    font-family: "Space Grotesk", sans-serif; font-weight: 500;
+    font-size: 0.66rem; letter-spacing: 0.2em; color: #6d87a1;
+  }
+  .how-card h3 {
+    margin-top: 12px;
+    font-family: "Space Grotesk", Inter, sans-serif;
+    font-size: 1.02rem; font-weight: 600; letter-spacing: -0.01em; color: #17314a;
+  }
+  .how-card p { margin-top: 9px; font-size: 0.8rem; line-height: 1.75; color: #5b738a; }
+  .how-card code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.72rem; padding: 1px 5px; border-radius: 4px;
+    background: rgba(120,160,200,.16); color: #33567a;
+  }
+
+  /* ---------- footer ---------- */
+  footer {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 44px 24px 54px;
+    display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; flex-wrap: wrap;
+    border-top: 1px solid rgba(130,165,200,.22);
+  }
+  .foot-title {
+    font-family: "Space Grotesk", Inter, sans-serif;
+    font-size: 0.74rem; font-weight: 600; letter-spacing: .16em; color: #5b748c;
+  }
+  .foot-links { display: flex; gap: 8px; flex-wrap: wrap; }
+  .foot-link {
+    padding: 8px 13px; border-radius: 9px;
+    font-size: 0.74rem; font-weight: 600; color: #3d5a75;
+    border: 1px solid rgba(255,255,255,.8);
+    background: rgba(255,255,255,.38);
+    transition: background .2s;
+  }
+  .foot-link:hover { background: rgba(255,255,255,.75); }
+  .foot-copy { margin-top: 8px; font-size: 0.68rem; letter-spacing: .08em; color: #7a91a7; }
+
+  .noscript {
+    position: fixed; left: 20px; right: 20px; bottom: 20px; z-index: 90;
+    padding: 14px 18px; border-radius: 14px; background: #fff;
+    border: 1px solid rgba(120,150,180,.3); color: #33506b; font-size: 0.84rem;
+  }
+
+  /* ---------- hinc: canvas owns the glass ---------- */
+  .hinc .glass-tag {
+    background: transparent;
+    box-shadow: none;
+    text-shadow: none;
+  }
+  .hinc .glass-tag::after { display: none; }
+  .hinc .glass-tag:focus-visible { outline: none; }
+  .hinc .glass,
+  .hinc .toggle,
+  .hinc .btn,
+  .hinc .eyebrow,
+  .hinc .chip,
+  .hinc .support {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .hinc .grain { display: none; }
+
+  /* ---------- no-hinc fallback: plain CSS ---------- */
+  .no-hinc #stage { display: none; }
+  .no-hinc .nav { position: sticky; top: 12px; }
+  .no-hinc .glass-tag {
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.95), 0 12px 26px -18px rgba(60,100,150,.5);
+    backdrop-filter: blur(14px) saturate(160%);
+    -webkit-backdrop-filter: blur(14px) saturate(160%);
+  }
+  .no-hinc .glass-tag:hover { transform: translateY(-3px) scale(1.045); }
+  .no-hinc .glass-tag.active { color: #2f5bd0; border-color: rgba(91,141,255,.5); }
+  .no-hinc .glass-tag:focus-visible { outline: 2px solid #4f7cff; outline-offset: 4px; }
+  .no-hinc .hero { padding-top: 54px; }
+
+  @media (max-width: 860px) {
+    .how-grid { grid-template-columns: 1fr; }
+    .nav-pill { display: none; }
+  }
+  @media (max-width: 620px) {
+    .nav { top: 10px; width: calc(100% - 24px); padding: 8px 8px 8px 10px; margin-top: 10px; }
+    .brand-sub { display: none; }
+    .nav-link { padding: 8px 10px; font-size: 0.76rem; }
+    .hero { padding: 56px 18px 10px; }
+    .chrome-title { font-size: clamp(3.1rem, 17vw, 5rem); }
+    .lede { font-size: 0.92rem; }
+    .wall { padding: 54px 18px 10px; }
+    .wall h2 { font-size: 1.9rem; }
+    .wall-head { align-items: flex-start; }
+    .tags { gap: 10px 10px; }
+    .glass-tag { height: 40px; padding: 0 16px; font-size: 0.82rem; }
+    .glass-tag[data-size="lg"] { height: 46px; padding: 0 20px; font-size: 0.92rem; }
+    .glass-tag[data-size="sm"] { height: 34px; padding: 0 12px; font-size: 0.72rem; }
+    .how { padding: 54px 18px 20px; }
+    footer { padding: 34px 18px 40px; flex-direction: column; align-items: flex-start; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .glass-tag, .btn, .toggle .track::after { transition: none; }
+    .hero-demo { animation: none; }
+  }
+</style>
+</head>
+<body>
+
+<canvas id="bg" content="drawable" aria-hidden="true"></canvas>
+
+<canvas id="stage" content="drawable" layoutsubtree aria-label="HTML-in-Canvas 整页实验：本页的全部内容都位于这个 canvas 元素内部">
+  <div id="pageRoot" class="page" drawable>
+
+    <nav class="nav glass" aria-label="主导航">
+      <a class="brand" href="index.html" aria-label="返回 YanJY 主站">
+        <span class="brand-mark">Y</span>
+        <span class="brand-text">
+          <span class="brand-name">YANJY</span>
+          <span class="brand-sub">CANVAS LAB · 03</span>
+        </span>
+      </a>
+      <div class="nav-right">
+        <a class="nav-link" href="index.html">主站</a>
+        <a class="nav-link" href="https://github.com/yanjy317" target="_blank" rel="noopener">GitHub ↗</a>
+        <span class="nav-pill"><span class="nav-dot"></span>HTML-IN-CANVAS</span>
+      </div>
+    </nav>
+
+    <main>
+      <section class="hero">
+        <span class="eyebrow"><span class="spark"></span>EXPERIMENT 03 · FULL PAGE IN CANVAS</span>
+        <h1 class="chrome-title">
+          <span class="chrome-line">GLASS</span>
+          <span class="chrome-line">TAGS</span>
+        </h1>
+        <p class="lede">
+          <strong>整个页面，都在这块 canvas 里。</strong>
+          导航、这段文字、下面的标签墙和页脚，全部是 canvas 里的真实 DOM；canvas 用 <code>drawElementImage</code> 把它们画出来，指针、焦点、点击、选中仍然由浏览器负责。
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#wall">
+            浏览标签
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>
+          </a>
+          <a class="btn btn-ghost" href="index.html">返回主站 <span aria-hidden="true">↗</span></a>
+        </div>
+        <div class="hero-note">Chrome HTML-in-Canvas API · 不支持时自动降级为普通 HTML</div>
+
+        <div class="hero-demo" aria-hidden="true">
+          <span class="hero-demo-label">LIVE HTML-IN-CANVAS</span>
+          <span class="glass-tag" data-size="xl">GLASS · TAGS</span>
+          <span class="hero-demo-note">hover → 折射放大</span>
+        </div>
+      </section>
+
+      <section class="wall" id="wall">
+        <div class="wall-head">
+          <div>
+            <div class="section-label">TAG WALL · 标签墙</div>
+            <h2>每一枚标签，<br>都是一块玻璃。</h2>
+            <p class="wall-sub">标签是 canvas 里的真实 DOM。移动鼠标看玻璃透镜，右侧开关可以切换折射。</p>
+          </div>
+          <div class="wall-tools">
+            <span class="support" id="supportBadge">HTML-IN-CANVAS · <b>检测中</b></span>
+            <label class="toggle" title="切换 canvas 折射">
+              <input type="checkbox" id="refract" checked>
+              <span class="track" aria-hidden="true"></span>
+              <span>REFRACTION</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="tag-group">
+          <div class="group-label">PROJECT TAGS · 项目标签</div>
+          <div class="tags" role="list">
+            <button class="glass-tag" type="button" data-size="lg" role="listitem">Gemini API</button>
+            <button class="glass-tag" type="button" data-size="lg" role="listitem">Vue.js</button>
+            <button class="glass-tag" type="button" role="listitem">JavaScript</button>
+            <button class="glass-tag" type="button" role="listitem">Node.js</button>
+            <button class="glass-tag" type="button" data-size="sm" role="listitem">HTML / CSS</button>
+            <button class="glass-tag" type="button" data-size="sm" role="listitem">GitHub Pages</button>
+            <button class="glass-tag" type="button" data-size="sm" role="listitem">Nginx</button>
+            <button class="glass-tag" type="button" data-size="sm" role="listitem">REST API</button>
+          </div>
+        </div>
+
+        <div class="tag-group">
+          <div class="group-label">TECH &amp; CRAFT · 技术与工程</div>
+          <div class="tags" role="list">
+            <button class="glass-tag" type="button" data-size="lg" role="listitem">Nuxt.js</button>
+            <button class="glass-tag" type="button" role="listitem">Git</button>
+            <button class="glass-tag" type="button" role="listitem">Linux</button>
+            <button class="glass-tag" type="button" role="listitem">SSE</button>
+            <button class="glass-tag" type="button" data-size="sm" role="listitem">性能优化</button>
+            <button class="glass-tag" type="button" data-size="sm" role="listitem">响应式</button>
+            <button class="glass-tag" type="button" data-size="sm" role="listitem">工程化</button>
+            <button class="glass-tag" type="button" data-size="sm" role="listitem">设计系统</button>
+          </div>
+        </div>
+
+        <div class="wall-foot">
+          <span class="chip"><i></i>DRAW ELEMENT IMAGE</span>
+          <span>标签仍是 DOM：可点击、可聚焦；玻璃由 canvas 绘制，指针命中由浏览器同步。</span>
+        </div>
+      </section>
+
+      <section class="how">
+        <div class="section-label">UNDER THE HOOD · 实现说明</div>
+        <div class="how-grid">
+          <article class="how-card glass">
+            <div class="how-num">01 / CONTENT=DRAWABLE</div>
+            <h3>canvas 变成布局容器</h3>
+            <p>给 canvas 加上 <code>content="drawable"</code>（旧版 Chrome 再加 <code>layoutsubtree</code>），整页内容作为它的直接子元素参与布局；<code>ctx.drawElementImage()</code> 把它们画进画布。</p>
+          </article>
+          <article class="how-card glass">
+            <div class="how-num">02 / LIVE DOM</div>
+            <h3>页面不是截图</h3>
+            <p>文字可以选中、链接可以点、标签可以聚焦，<code>aria</code> 语义也保留。浏览器把绘制坐标同步为命中区域，滚动、缩放后点击依然准确。</p>
+          </article>
+          <article class="how-card glass">
+            <div class="how-num">03 / FALLBACK</div>
+            <h3>不支持时优雅降级</h3>
+            <p>检测不到 <code>drawElementImage</code> 时，页面会整体移出 canvas，回退为普通 HTML 页面；动效与 <code>reduced-motion</code> 都保留。</p>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div>
+        <div class="foot-title">GLASS TAGS · HTML-IN-CANVAS</div>
+        <div class="foot-copy">© 2026 YANJY · 整页实验，主站样式未改动</div>
+      </div>
+      <div class="foot-links">
+        <a class="foot-link" href="index.html">返回主站</a>
+        <a class="foot-link" href="https://github.com/yanjy317" target="_blank" rel="noopener">GitHub</a>
+        <a class="foot-link" href="https://yanjy317.github.io" target="_blank" rel="noopener">yanjy317.github.io</a>
+      </div>
+    </footer>
+
+  </div>
+</canvas>
+
+<div id="fallbackHost" class="fallback-host"></div>
+<div class="grain" aria-hidden="true"></div>
+<noscript><div class="noscript">需要启用 JavaScript 才能看到 canvas 渲染的页面。</div></noscript>
+
+<script>
+(function () {
+  "use strict";
+
+  var bgCanvas = document.getElementById("bg");
+  var bgCtx = bgCanvas.getContext("2d");
+  var stage = document.getElementById("stage");
+  var stageCtx = stage.getContext("2d");
+  var pageRoot = document.getElementById("pageRoot");
+  var fallbackHost = document.getElementById("fallbackHost");
+  var badge = document.getElementById("supportBadge");
+
+  var W = 0, H = 0, DPR = 1, bgRatio = 1, dotPattern = null;
+  var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var state = { refract: true };
+  var start = performance.now();
+  var forcedFallback = /[?&]fallback=1/.test(location.search);
+  var tags = [];
+  var states = new Map();
+  var pageW = 0, pageH = 0;
+  var ready = false;
+  var active = false;
+
+  window.__dsh = { mode: "boot", ready: false, frames: 0, avgDrawMs: 0, pageW: 0, pageH: 0, dpr: 1 };
+
+  function roundRect(c, x, y, w, h, r) {
+    var rr = Math.min(r, w / 2, h / 2);
+    c.beginPath();
+    c.moveTo(x + rr, y);
+    c.arcTo(x + w, y, x + w, y + h, rr);
+    c.arcTo(x + w, y + h, x, y + h, rr);
+    c.arcTo(x, y + h, x, y, rr);
+    c.arcTo(x, y, x + w, y, rr);
+    c.closePath();
+  }
+
+  function makeDots() {
+    var tile = document.createElement("canvas");
+    tile.width = 24; tile.height = 24;
+    var t = tile.getContext("2d");
+    t.fillStyle = "rgba(88, 124, 164, 0.32)";
+    t.beginPath();
+    t.arc(12, 12, 1.3, 0, Math.PI * 2);
+    t.fill();
+    dotPattern = bgCtx.createPattern(tile, "repeat");
+  }
+
+  function blob(x, y, r, rgb, a) {
+    var g = bgCtx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, "rgba(" + rgb + "," + a + ")");
+    g.addColorStop(0.55, "rgba(" + rgb + "," + (a * 0.45) + ")");
+    g.addColorStop(1, "rgba(" + rgb + ",0)");
+    bgCtx.fillStyle = g;
+    bgCtx.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+
+  function paintBg(t) {
+    var g = bgCtx.createLinearGradient(0, 0, W, H);
+    g.addColorStop(0, "#f4f9ff");
+    g.addColorStop(0.46, "#e9f2fc");
+    g.addColorStop(1, "#e6eff9");
+    bgCtx.fillStyle = g;
+    bgCtx.fillRect(0, 0, W, H);
+
+    var s = Math.sin(t * 0.11), c = Math.cos(t * 0.09);
+    blob(W * 0.84 + s * 70, -H * 0.16 + c * 30, Math.max(W, H) * 0.52, "111,180,255", 0.52);
+    blob(W * -0.06 + Math.cos(t * 0.07) * 50, H * 0.22 + Math.sin(t * 0.08) * 40, Math.max(W, H) * 0.44, "176,150,255", 0.28);
+    blob(W * 0.48 + Math.sin(t * 0.05) * 80, H * 1.06 + Math.cos(t * 0.06) * 30, Math.max(W, H) * 0.5, "92,215,255", 0.44);
+    blob(W * 0.26 + Math.cos(t * 0.1) * 40, H * 0.55 + Math.sin(t * 0.07) * 30, Math.max(W, H) * 0.3, "255,255,255", 0.5);
+
+    if (dotPattern) {
+      bgCtx.fillStyle = dotPattern;
+      bgCtx.fillRect(0, 0, W, H);
+    }
+
+    bgCtx.save();
+    bgCtx.strokeStyle = "rgba(255,255,255,0.42)";
+    bgCtx.lineWidth = 1;
+    bgCtx.beginPath();
+    bgCtx.arc(W * 0.78, H * 0.18, Math.min(W, H) * 0.22, 0, Math.PI * 2);
+    bgCtx.stroke();
+    bgCtx.strokeStyle = "rgba(128,168,210,0.16)";
+    bgCtx.beginPath();
+    bgCtx.arc(W * 0.2, H * 0.72, Math.min(W, H) * 0.3, 0, Math.PI * 2);
+    bgCtx.stroke();
+    bgCtx.restore();
+  }
+
+  function resizeBg() {
+    W = window.innerWidth;
+    H = window.innerHeight;
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    bgCanvas.width = Math.max(1, Math.round(W * DPR));
+    bgCanvas.height = Math.max(1, Math.round(H * DPR));
+    bgCanvas.style.width = W + "px";
+    bgCanvas.style.height = H + "px";
+    bgCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    bgRatio = bgCanvas.width / W;
+    makeDots();
+  }
+
+  function tagState(el) {
+    var s = states.get(el);
+    if (s) return s;
+    s = { hover: false, focus: false, active: false, phase: Math.random() * Math.PI * 2 };
+    states.set(el, s);
+    el.addEventListener("pointerenter", function () { s.hover = true; });
+    el.addEventListener("pointerleave", function () { s.hover = false; });
+    el.addEventListener("focus", function () { s.focus = true; s.hover = true; });
+    el.addEventListener("blur", function () { s.focus = false; s.hover = false; });
+    el.addEventListener("click", function () {
+      if (!el.classList.contains("glass-tag")) return;
+      s.active = !s.active;
+      el.classList.toggle("active", s.active);
+      el.setAttribute("aria-pressed", s.active ? "true" : "false");
+      if (ready) stage.requestPaint();
+    });
+    return s;
+  }
+
+  function drawLens(ctx, o, t) {
+    var x = o.dx, y = o.dy, w = o.dw, h = o.dh;
+    if (w <= 0 || h <= 0) return;
+    var rad = h / 2;
+    var hover = o.hover ? 1 : 0, active = o.active ? 1 : 0, focus = o.focus ? 1 : 0;
+
+    ctx.save();
+    ctx.shadowColor = "rgba(48,88,138," + (0.16 + hover * 0.1) + ")";
+    ctx.shadowBlur = 18 + hover * 12;
+    ctx.shadowOffsetY = 9 + hover * 4;
+    ctx.fillStyle = "rgba(255,255,255,0.24)";
+    roundRect(ctx, x, y, w, h, rad);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    roundRect(ctx, x, y, w, h, rad);
+    ctx.clip();
+
+    if (state.refract) {
+      var slice = 2;
+      for (var ox = 0; ox < w; ox += slice) {
+        var ow = Math.min(slice, w - ox);
+        var u = (ox + ow / 2) / w;
+        var local = 1 + (0.55 + hover * 0.22 + active * 0.04) * Math.sin(Math.PI * u);
+        var srcU = 0.5 + (u - 0.5) / local;
+        var sw = ow / local;
+        var sh = h / local;
+        var sx = o.sx + srcU * o.sw - sw / 2;
+        var wave = Math.sin(u * Math.PI * 2 + t * 1.25 + o.phase) * (0.9 + hover * 1.2);
+        wave += Math.sin(u * Math.PI * 4.2 - t * 0.7 + o.phase) * 0.55;
+        var sy = o.sy + o.sh / 2 - sh / 2 + wave * 2.0;
+        sx = Math.max(0, Math.min(W - sw, sx));
+        sy = Math.max(0, Math.min(H - sh, sy));
+        ctx.drawImage(bgCanvas, sx * bgRatio, sy * bgRatio, Math.max(1, sw * bgRatio), Math.max(1, sh * bgRatio), x + ox, y, ow + 0.6, h);
+      }
+      ctx.fillStyle = "rgba(255,255,255," + (0.02 + active * 0.04) + ")";
+      ctx.fillRect(x, y, w, h);
+    } else {
+      ctx.fillStyle = "rgba(255,255,255,0.66)";
+      ctx.fillRect(x, y, w, h);
+    }
+
+    var gloss = ctx.createLinearGradient(x, y, x, y + h);
+    gloss.addColorStop(0, "rgba(255,255,255,0.26)");
+    gloss.addColorStop(0.38, "rgba(255,255,255,0.05)");
+    gloss.addColorStop(0.52, "rgba(255,255,255,0)");
+    gloss.addColorStop(1, "rgba(58,96,138,0.1)");
+    ctx.fillStyle = gloss;
+    ctx.fillRect(x, y, w, h);
+
+    var spec = ctx.createRadialGradient(x + w * 0.24, y + h * 0.2, 1, x + w * 0.24, y + h * 0.2, h * 1.2);
+    spec.addColorStop(0, "rgba(255,255,255," + (0.32 + hover * 0.12) + ")");
+    spec.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = spec;
+    ctx.fillRect(x, y, w, h);
+
+    var edge = ctx.createLinearGradient(x, y, x + w, y);
+    edge.addColorStop(0, "rgba(120,180,255,0.12)");
+    edge.addColorStop(0.2, "rgba(255,255,255,0)");
+    edge.addColorStop(0.8, "rgba(255,255,255,0)");
+    edge.addColorStop(1, "rgba(170,140,255,0.13)");
+    ctx.fillStyle = edge;
+    ctx.fillRect(x, y, w, h);
+
+    var shade = ctx.createLinearGradient(x, y + h * 0.5, x, y + h);
+    shade.addColorStop(0, "rgba(50,90,130,0)");
+    shade.addColorStop(1, "rgba(50,90,130,0.14)");
+    ctx.fillStyle = shade;
+    ctx.fillRect(x, y, w, h);
+    ctx.restore();
+
+    ctx.save();
+    var rim = ctx.createLinearGradient(x, y, x + w, y + h);
+    rim.addColorStop(0, "rgba(255,255,255,0.98)");
+    rim.addColorStop(0.45, "rgba(255,255,255,0.55)");
+    rim.addColorStop(1, "rgba(160,192,220,0.8)");
+    ctx.strokeStyle = rim;
+    ctx.lineWidth = 1.2;
+    roundRect(ctx, x + 0.6, y + 0.6, w - 1.2, h - 1.2, rad);
+    ctx.stroke();
+
+    if (active || focus) {
+      ctx.strokeStyle = "rgba(61,123,255,0.72)";
+      ctx.lineWidth = 1.6;
+      roundRect(ctx, x + 1.1, y + 1.1, w - 2.2, h - 2.2, rad);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function collectTags() {
+    tags = Array.prototype.slice.call(pageRoot.querySelectorAll(".glass-tag"));
+    tags.forEach(function (el) { tagState(el); });
+  }
+
+  function sizeStage() {
+    var w = document.documentElement.clientWidth;
+    stage.style.width = "100%";
+    var h = pageRoot.offsetHeight;
+    for (var i = 0; i < 5; i++) {
+      stage.style.height = h + "px";
+      var nh = pageRoot.offsetHeight;
+      if (Math.abs(nh - h) < 1) { h = nh; break; }
+      h = nh;
+    }
+    var pw = pageRoot.offsetWidth || w;
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    var maxPx = 36e6;
+    if (pw * h * dpr * dpr > maxPx) dpr = Math.max(1, Math.sqrt(maxPx / (pw * h)));
+    pageW = pw;
+    pageH = h;
+    stage.width = Math.max(1, Math.round(pw * dpr));
+    stage.height = Math.max(1, Math.round(h * dpr));
+    stage.style.height = h + "px";
+    stageCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    window.__dsh.pageW = pw;
+    window.__dsh.pageH = h;
+    window.__dsh.dpr = dpr;
+    stage.requestPaint();
+  }
+
+  function drawStage(t) {
+    var scrollY = window.pageYOffset || document.documentElement.scrollTop || 0;
+    var vw = document.documentElement.clientWidth;
+    var vh = window.innerHeight;
+    var pad = 90;
+    var cy = Math.max(0, Math.floor(scrollY - pad));
+    var ch = Math.min(pageH - cy, vh + pad * 2);
+    if (ch <= 0) return;
+
+    stage.requestPaint();
+    stageCtx.clearRect(0, cy, vw, ch);
+
+    for (var i = 0; i < tags.length; i++) {
+      var el = tags[i];
+      var r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (r.bottom < -pad || r.top > vh + pad) continue;
+      var s = tagState(el);
+      drawLens(stageCtx, {
+        dx: r.left, dy: r.top + scrollY, dw: r.width, dh: r.height,
+        sx: r.left, sy: r.top, sw: r.width, sh: r.height,
+        hover: s.hover, active: s.active, focus: s.focus, phase: s.phase
+      }, t);
+    }
+
+    stageCtx.drawElementImage(pageRoot, 0, cy, vw, ch, 0, cy, vw, ch);
+  }
+
+  function detectSupport() {
+    if (forcedFallback) return false;
+    try {
+      var c = document.createElement("canvas");
+      c.setAttribute("content", "drawable");
+      c.setAttribute("layoutsubtree", "");
+      var ctx = c.getContext("2d");
+      return typeof ctx.drawElementImage === "function";
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function fallback() {
+    document.body.classList.add("no-hinc");
+    document.body.classList.remove("hinc");
+    if (fallbackHost && pageRoot) fallbackHost.appendChild(pageRoot);
+    stage.style.display = "none";
+    if (badge) {
+      badge.innerHTML = "FALLBACK · <b>CSS GLASS</b>";
+      badge.classList.add("fallback");
+    }
+    window.__dsh.mode = "fallback";
+  }
+
+  function frame(now) {
+    var t = reduce ? 0 : (now - start) / 1000;
+    paintBg(t);
+    if (active && ready) {
+      var t0 = performance.now();
+      try {
+        drawStage(t);
+      } catch (err) {
+        active = false;
+        fallback();
+      }
+      window.__dsh.frames++;
+      var dt = performance.now() - t0;
+      window.__dsh.avgDrawMs = window.__dsh.avgDrawMs ? window.__dsh.avgDrawMs * 0.92 + dt * 0.08 : dt;
+    }
+    requestAnimationFrame(frame);
+  }
+
+  function init() {
+    resizeBg();
+
+    if (!detectSupport()) {
+      fallback();
+      requestAnimationFrame(frame);
+      return;
+    }
+
+    document.body.classList.add("hinc");
+    window.__dsh.mode = "active";
+    if (badge) badge.innerHTML = "HTML-IN-CANVAS · <b>ACTIVE</b>";
+
+    collectTags();
+    active = true;
+
+    stage.addEventListener("paint", function () {
+      ready = true;
+      window.__dsh.ready = true;
+    });
+
+    sizeStage();
+
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(function () {
+        sizeStage();
+        stage.requestPaint();
+      });
+    }
+
+    if (window.ResizeObserver) {
+      var ro = new ResizeObserver(function () {
+        if (!active) return;
+        var w = pageRoot.offsetWidth, h = pageRoot.offsetHeight;
+        if (Math.abs(w - pageW) > 1 || Math.abs(h - pageH) > 1) sizeStage();
+      });
+      ro.observe(pageRoot);
+    }
+
+    requestAnimationFrame(frame);
+  }
+
+  var rz = 0;
+  window.addEventListener("resize", function () {
+    clearTimeout(rz);
+    rz = setTimeout(function () {
+      resizeBg();
+      if (active) sizeStage();
+      stage.requestPaint();
+    }, 120);
+  });
+
+  var toggle = document.getElementById("refract");
+  if (toggle) {
+    toggle.addEventListener("change", function () {
+      state.refract = toggle.checked;
+      if (active) stage.requestPaint();
+    });
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
